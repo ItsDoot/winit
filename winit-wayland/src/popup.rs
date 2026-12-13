@@ -12,6 +12,7 @@ use sctk::shell::xdg::XdgPositioner;
 use wayland_client::Proxy;
 use winit_core::cursor::Cursor;
 use winit_core::error::{CreateWindowError, InvalidInput, NotSupportedError, RequestError};
+use winit_core::event::WindowEvent;
 use winit_core::monitor::{Fullscreen, MonitorHandle as CoreMonitorHandle};
 use winit_core::window::{
     CursorGrabMode, ImeCapabilities, ImeRequest, ImeRequestError, ResizeDirection, Theme,
@@ -45,6 +46,23 @@ impl Popup {
 
         let queue_handle = event_loop_window_target.queue_handle.clone();
         let mut state = event_loop_window_target.state.borrow_mut();
+
+        // A dropped window is only destroyed by the next event loop iteration. A dropped popup
+        // of the parent would still be its topmost popup, and creating a popup anywhere else is a
+        // protocol error, so destroy dropped windows now.
+        let window_ids: Vec<WindowId> = state.window_requests.get_mut().keys().copied().collect();
+        for window_id in window_ids {
+            if !state.window_requests.get_mut().contains_key(&window_id) {
+                continue; // Destroyed as the child of an earlier one.
+            }
+            for destroyed in state.destroy_if_closed(&window_id) {
+                state
+                    .window_events_sink
+                    .lock()
+                    .unwrap()
+                    .push_window_event(WindowEvent::Destroyed, destroyed);
+            }
+        }
         let monitors = state.monitors.clone();
         let xdg_activation =
             state.xdg_activation.as_ref().map(|activation_state| activation_state.global().clone());

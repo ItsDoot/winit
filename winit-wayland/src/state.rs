@@ -286,6 +286,43 @@ impl WinitState {
         }
     }
 
+    /// Destroys the window `window_id` if its `Window` was dropped, together with all its
+    /// children, and returns the ids of the destroyed windows, children first. Returns nothing if
+    /// the window wasn't dropped.
+    pub fn destroy_if_closed(&mut self, window_id: &WindowId) -> Vec<WindowId> {
+        if !self.window_requests.get_mut().get(window_id).unwrap().closed.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+
+        // We don't need to check whether the children should be closed, because if the parent
+        // should be closed all children must be closed as well.
+        let mut to_close = vec![*window_id];
+        let mut next = 0;
+        while let Some(id) = to_close.get(next) {
+            next += 1;
+            if let Some(window_state) = self.windows.get_mut().get(id) {
+                let children = window_state.lock().unwrap().children().clone();
+                to_close.extend(children);
+            }
+        }
+
+        // From the child to the parent.
+        to_close.reverse();
+        for w in &to_close {
+            let parent = self.windows.get_mut().get_mut(w).unwrap().lock().unwrap().parent();
+
+            if let Some(p) = parent.and_then(|p| self.windows.get_mut().get_mut(&p)) {
+                p.lock().unwrap().remove_child(w)
+            }
+
+            let window_requests = self.window_requests.get_mut();
+            window_requests.get(w).unwrap().take_closed();
+            drop(window_requests.remove(w));
+            drop(self.windows.get_mut().remove(w));
+        }
+        to_close
+    }
+
     pub fn queue_close(updates: &mut Vec<WindowCompositorUpdate>, window_id: WindowId) {
         let pos = if let Some(pos) = updates.iter().position(|update| update.window_id == window_id)
         {

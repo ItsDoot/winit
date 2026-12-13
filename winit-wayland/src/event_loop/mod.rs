@@ -324,35 +324,6 @@ impl EventLoop {
         self.single_iteration(app, cause);
     }
 
-    /// Recursive closing all windows from the child to the parent
-    fn find_windows_to_close(
-        window_id: &WindowId,
-        state: &mut WinitState,
-        out: &mut Vec<WindowId>,
-    ) -> bool {
-        if !state.window_requests.get_mut().get(window_id).unwrap().closed.load(Ordering::Relaxed) {
-            return false;
-        }
-
-        out.push(*window_id);
-        fn window_to_close(window_id: &WindowId, out: &mut Vec<WindowId>, state: &mut WinitState) {
-            // We don't need to check here if it should be closed, because if the parent should
-            // be closed all children must be closed as well
-            let Some(window_state) = state.windows.get_mut().get(window_id) else {
-                return;
-            };
-            let children = window_state.lock().unwrap().children().clone();
-            // First all children and then all subchildren
-            out.extend(&children);
-            for child in children.clone() {
-                window_to_close(&child, out, state);
-            }
-        }
-        window_to_close(window_id, out, state);
-
-        true
-    }
-
     fn single_iteration<A: ApplicationHandler>(&mut self, app: &mut A, cause: StartCause) {
         // NOTE currently just indented to simplify the diff
 
@@ -489,24 +460,9 @@ impl EventLoop {
             if self.with_state(|state| state.window_requests.get_mut().get(window_id).is_none()) {
                 continue; // The element might not exist anymore so just ignore
             }
-            let mut windows_to_close = Vec::new();
-            if self.with_state(|state| {
-                Self::find_windows_to_close(window_id, state, &mut windows_to_close)
-            }) {
-                for w in windows_to_close.into_iter().rev() {
-                    self.with_state(|state| {
-                        let parent =
-                            state.windows.get_mut().get_mut(&w).unwrap().lock().unwrap().parent();
-
-                        if let Some(p) = parent.and_then(|p| state.windows.get_mut().get_mut(&p)) {
-                            p.lock().unwrap().remove_child(&w)
-                        }
-
-                        let window_requests = state.window_requests.get_mut();
-                        window_requests.get(&w).unwrap().take_closed();
-                        mem::drop(window_requests.remove(&w));
-                        mem::drop(state.windows.get_mut().remove(&w));
-                    });
+            let destroyed = self.with_state(|state| state.destroy_if_closed(window_id));
+            if !destroyed.is_empty() {
+                for w in destroyed {
                     app.window_event(&self.active_event_loop, w, WindowEvent::Destroyed);
                 }
                 continue;
